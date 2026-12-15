@@ -1,0 +1,26 @@
+# secrets and local config
+.env
+secrets.env
+*.pem
+*.key
+kubeconfig*
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# go
+/app/app
+/app/coverage.out
+*.test
+
+# script output
+health_log.txt
+health_log.txt.*
