@@ -1,0 +1,4 @@
+# Allowlist: the build context is the Go module and nothing else.
+*
+!app
+app/*_test.go

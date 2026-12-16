@@ -1,7 +1,12 @@
 APP_NAME := hello-devops
 VERSION  := $(shell cat VERSION)
+REVISION := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+CREATED  := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
-.PHONY: help test lint fmt build run
+# docker-compose.yml reads VERSION through this.
+export APP_VERSION := $(VERSION)
+
+.PHONY: help test lint fmt build run image image-size scan up down logs
 
 help:
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -22,3 +27,26 @@ build: ## build the binary with the version baked in
 
 run: build ## run the binary locally
 	./app/$(APP_NAME)
+
+image: ## build the container image for this platform
+	docker build \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg REVISION=$(REVISION) \
+		--build-arg CREATED=$(CREATED) \
+		-t $(APP_NAME):$(VERSION) .
+
+image-size: image ## print the final image size
+	@docker image ls $(APP_NAME):$(VERSION) --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
+scan: image ## fail on CRITICAL findings, then list HIGH and CRITICAL
+	trivy image --scanners vuln --severity CRITICAL --exit-code 1 --ignore-unfixed $(APP_NAME):$(VERSION)
+	trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed $(APP_NAME):$(VERSION)
+
+up: ## start the app
+	docker compose up -d --build
+
+down: ## stop everything and remove volumes
+	docker compose --profile monitoring down -v
+
+logs: ## follow the app logs
+	docker compose logs -f app
