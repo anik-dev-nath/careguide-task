@@ -17,7 +17,7 @@ override.tf.json
 *_override.tf.json
 
 # go
-/app/app
+/app/hello-devops
 /app/coverage.out
 *.test
 
