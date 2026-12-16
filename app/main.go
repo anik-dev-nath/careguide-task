@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -22,7 +23,11 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+	if len(os.Args) > 1 {
+		if os.Args[1] != "healthcheck" {
+			fmt.Fprintf(os.Stderr, "unknown argument %q, expected no arguments or \"healthcheck\"\n", os.Args[1])
+			os.Exit(1)
+		}
 		os.Exit(runHealthcheck())
 	}
 
