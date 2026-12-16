@@ -1,0 +1,129 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+          working-directory: app
+          args: --config=${{ github.workspace }}/.golangci.yml
+
+      - name: test
+        working-directory: app
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: coverage
+        working-directory: app
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}' | tr -d '%')
+          {
+            echo "### Go coverage"
+            echo
+            echo "total: ${total}%"
+          } >>"$GITHUB_STEP_SUMMARY"
+          if awk "BEGIN { exit !($total < 70) }"; then
+            echo "coverage ${total}% is below the 70% minimum" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: app/coverage.out
+
+  dockerfile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # -r so this passes on branches that carry no scripts yet.
+      - name: shellcheck
+        run: find . -path ./.git -prune -o -name '*.sh' -print0 | xargs -0 -r shellcheck -S style
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: read version
+        id: version
+        run: echo "value=$(cat VERSION)" >>"$GITHUB_OUTPUT"
+
+      - name: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: hello-devops:ci
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+            REVISION=${{ github.event.pull_request.head.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The gate. ignore-unfixed because a CRITICAL with no upstream patch is not
+      # something this pipeline can act on, and blocking every PR on it would train
+      # people to bypass the check.
+      - name: scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: hello-devops:ci
+          version: v0.77.0
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # Non-blocking, so unfixed and lower severity findings stay visible.
+      - name: report
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: hello-devops:ci
+          version: v0.77.0
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "0"
+          format: table
+          output: trivy.txt
+
+      - name: publish scan summary
+        run: |
+          {
+            echo "### Trivy: HIGH and CRITICAL, including unfixed"
+            echo
+            echo '```'
+            cat trivy.txt
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
