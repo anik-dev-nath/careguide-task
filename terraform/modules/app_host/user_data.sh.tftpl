@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+dnf install -y docker
+systemctl enable --now docker
+
+install -d -m 0755 /var/lib/app
+
+cat >/etc/app.env <<'ENVEOF'
+AWS_REGION=${region}
+ECR_REPO_URL=${ecr_repo_url}
+APP_ENV=${environment}
+LOG_GROUP=${log_group}
+LOG_LEVEL=${log_level}
+APP_NAME=${app_name}
+ENVEOF
+chmod 0644 /etc/app.env
+
+cat >/usr/local/bin/deploy-app <<'DEPLOYEOF'
+${deploy_script}
+DEPLOYEOF
+chmod 0755 /usr/local/bin/deploy-app
+
+%{ if initial_image_tag != "" ~}
+/usr/local/bin/deploy-app ${initial_image_tag}
+%{ endif ~}
