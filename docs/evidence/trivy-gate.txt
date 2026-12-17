@@ -1,0 +1,47 @@
+Proof that the CI image job blocks a CRITICAL finding.
+
+PR #4 (chore/trivy-gate-demo, opened and closed without merging) swapped the distroless
+runtime base for debian:12.1-slim. Everything else in the pipeline was unchanged.
+
+Run:   https://github.com/anik-dev-nath/careguide-task/actions/runs/49846165634
+Date:  2026-12-16
+
+Job results on that PR:
+  go          pass
+  shell       pass
+  dockerfile  pass
+  image       FAIL
+
+Trivy step output (severity CRITICAL, --ignore-unfixed, exit-code 1):
+
+To disable this notice, set the TRIVY_DISABLE_VEX_NOTICE environment variable.
+
+
+hello-devops:ci (debian 12.1)
+=============================
+Total: 5 (CRITICAL: 5)
+
+┌─────────────┬────────────────┬──────────┬────────┬───────────────────┬──────────────────┬────────────────────────────────────────────────────────────┐
+│   Library   │ Vulnerability  │ Severity │ Status │ Installed Version │  Fixed Version   │                           Title                            │
+├─────────────┼────────────────┼──────────┼────────┼───────────────────┼──────────────────┼────────────────────────────────────────────────────────────┤
+│ libgnutls30 │ CVE-2026-33845 │ CRITICAL │ fixed  │ 3.7.9-2           │ 3.7.9-2+deb12u7  │ gnutls: GnuTLS: Denial of Service via DTLS zero-length     │
+│             │                │          │        │                   │                  │ fragment                                                   │
+│             │                │          │        │                   │                  │ https://avd.aquasec.com/nvd/cve-2026-33845                 │
+│             ├────────────────┤          │        │                   │                  ├────────────────────────────────────────────────────────────┤
+│             │ CVE-2026-42010 │          │        │                   │                  │ gnutls: gnutls: Authentication Bypass via NUL Character in │
+│             │                │          │        │                   │                  │ Username                                                   │
+│             │                │          │        │                   │                  │ https://avd.aquasec.com/nvd/cve-2026-42010                 │
+├─────────────┼────────────────┤          │        ├───────────────────┼──────────────────┼────────────────────────────────────────────────────────────┤
+│ perl-base   │ CVE-2026-13221 │          │        │ 5.36.0-7          │ 5.36.0-7+deb12u4 │ perl: Perl: Incorrect regular expression processing via    │
+│             │                │          │        │                   │                  │ large regular expressions                                  │
+│             │                │          │        │                   │                  │ https://avd.aquasec.com/nvd/cve-2026-13221                 │
+│             ├────────────────┤          │        │                   │                  ├────────────────────────────────────────────────────────────┤
+│             │ CVE-2026-42496 │          │        │                   │                  │ perl-archive-tar: perl-archive-tar: Path traversal via     │
+│             │                │          │        │                   │                  │ crafted symlinks allows arbitrary file access              │
+│             │                │          │        │                   │                  │ https://avd.aquasec.com/nvd/cve-2026-42496                 │
+│             ├────────────────┤          │        │                   │                  ├────────────────────────────────────────────────────────────┤
+│             │ CVE-2026-8376  │          │        │                   │                  │ perl: Perl: Heap buffer overflow when compiling regular    │
+│             │                │          │        │                   │                  │ expressions on 32-bit builds...                            │
+│             │                │          │        │                   │                  │ https://avd.aquasec.com/nvd/cve-2026-8376                  │
+└─────────────┴────────────────┴──────────┴────────┴───────────────────┴──────────────────┴────────────────────────────────────────────────────────────┘
+##[error]Process completed with exit code 1.
