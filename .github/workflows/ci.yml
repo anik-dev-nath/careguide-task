@@ -69,6 +69,21 @@ jobs:
       - name: shellcheck
         run: find . -path ./.git -prune -o -name '*.sh' -print0 | xargs -0 -r shellcheck -S style
 
+  workflows:
+    runs-on: ubuntu-latest
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # actionlint also runs shellcheck over every run: block, which is where
+      # workflow shell bugs actually live.
+      - name: actionlint
+        run: |
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" |
+            tar -xz actionlint
+          ./actionlint -color
+
   terraform:
     runs-on: ubuntu-latest
     env:

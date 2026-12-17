@@ -1,0 +1,24 @@
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag already in ECR, for example sha-1a2b3c4
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Promotion deploys an existing tag. Nothing is rebuilt, so what reaches
+  # production is the same artifact that passed staging.
+  promote:
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: production
+      image_tag: ${{ inputs.image_tag }}
