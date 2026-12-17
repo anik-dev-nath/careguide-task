@@ -1,0 +1,157 @@
+name: deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      image_tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [staging, production]
+      image_tag:
+        description: Image tag to deploy, for example sha-1a2b3c4
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: hello-devops
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    # Not cancel-in-progress: killing a half-finished deploy leaves the instance
+    # in a state nobody recorded.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: deploy
+        id: deploy
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+
+          command_id=$(aws ssm send-command \
+            --document-name AWS-RunShellScript \
+            --comment "deploy $IMAGE_TAG to $ENVIRONMENT" \
+            --targets "Key=tag:App,Values=$APP_NAME" "Key=tag:Environment,Values=$ENVIRONMENT" \
+            --parameters "commands=['/usr/local/bin/deploy-app $IMAGE_TAG']" \
+            --timeout-seconds 600 \
+            --query 'Command.CommandId' --output text)
+          echo "command id: $command_id"
+
+          status=Pending
+          for _ in $(seq 1 60); do
+            status=$(aws ssm list-command-invocations \
+              --command-id "$command_id" --details \
+              --query 'CommandInvocations[0].Status' --output text 2>/dev/null || echo Pending)
+            case "$status" in
+              Success | Failed | Cancelled | TimedOut) break ;;
+            esac
+            sleep 5
+          done
+
+          echo "--- instance output ---"
+          aws ssm list-command-invocations \
+            --command-id "$command_id" --details \
+            --query 'CommandInvocations[0].CommandPlugins[0].Output' --output text || true
+          echo "--- end ---"
+
+          [ "$status" = Success ] || {
+            echo "::error::deploy-app reported $status on the instance"
+            exit 1
+          }
+
+      - name: smoke test
+        id: smoke
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$APP_URL/health" || true)
+            [ "$code" = 200 ] && break
+            echo "attempt $attempt: /health returned $code"
+            sleep 5
+          done
+          [ "$code" = 200 ] || {
+            echo "::error::/health never returned 200"
+            exit 1
+          }
+
+          body=$(curl -sS --max-time 5 "$APP_URL/")
+          echo "root response: $body"
+          grep -q '"status":"running"' <<<"$body" || {
+            echo "::error::root endpoint did not report status running"
+            exit 1
+          }
+
+      # Only when the deploy itself succeeded. If deploy-app failed it has
+      # already rolled the instance back, and sending --rollback here would step
+      # one version further back than intended.
+      - name: roll back
+        if: failure() && steps.deploy.outcome == 'success'
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          set -uo pipefail
+
+          command_id=$(aws ssm send-command \
+            --document-name AWS-RunShellScript \
+            --comment "rollback after failed smoke test of $IMAGE_TAG" \
+            --targets "Key=tag:App,Values=$APP_NAME" "Key=tag:Environment,Values=$ENVIRONMENT" \
+            --parameters "commands=['/usr/local/bin/deploy-app --rollback']" \
+            --timeout-seconds 600 \
+            --query 'Command.CommandId' --output text)
+
+          for _ in $(seq 1 60); do
+            status=$(aws ssm list-command-invocations \
+              --command-id "$command_id" --details \
+              --query 'CommandInvocations[0].Status' --output text 2>/dev/null || echo Pending)
+            case "$status" in
+              Success | Failed | Cancelled | TimedOut) break ;;
+            esac
+            sleep 5
+          done
+
+          aws ssm list-command-invocations \
+            --command-id "$command_id" --details \
+            --query 'CommandInvocations[0].CommandPlugins[0].Output' --output text || true
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$APP_URL/health" || true)
+          echo "::error::smoke test failed for $IMAGE_TAG, rolled back to the previous tag (rollback $status, /health now $code)"
+          exit 1
+
+      - name: report instance-side rollback
+        if: failure() && steps.deploy.outcome == 'failure'
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          echo "::error::deploy of $IMAGE_TAG failed on the instance and deploy-app rolled it back; see the command output above"
+          exit 1
