@@ -101,6 +101,10 @@ jobs:
       # --chdir looks for .tflint.hcl next to the files it lints, so the root
       # config has to be passed in by absolute path.
       - name: tflint
+        env:
+          # tflint downloads its ruleset from the GitHub API, which rate-limits
+          # unauthenticated runners hard.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tflint --init
           for root in $ROOTS terraform/modules/app_host; do
