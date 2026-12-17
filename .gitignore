@@ -6,6 +6,7 @@ secrets.env
 kubeconfig*
 
 # terraform
+backend.hcl
 .terraform/
 *.tfstate
 *.tfstate.*
