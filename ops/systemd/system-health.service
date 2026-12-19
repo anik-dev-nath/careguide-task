@@ -1,0 +1,23 @@
+[Unit]
+Description=Collect system health metrics
+Documentation=https://github.com/anik-dev-nath/careguide-task
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/system_health.sh --json --log-file /var/log/system-health/health_log.txt
+
+# A warning is not a unit failure. Exit 1 means a threshold was crossed and
+# someone should look; exit 2 means critical. Only critical and unknown should
+# show up in systemctl --failed and trigger OnFailure.
+SuccessExitStatus=1
+
+DynamicUser=yes
+LogsDirectory=system-health
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
