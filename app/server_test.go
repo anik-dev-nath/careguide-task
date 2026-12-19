@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -176,6 +177,41 @@ func TestRequestIDIsEchoedAndGenerated(t *testing.T) {
 
 	if got := do(t, h, http.MethodGet, "/").Header().Get("X-Request-ID"); len(got) != 16 {
 		t.Errorf("generated request id = %q, want 16 hex characters", got)
+	}
+}
+
+func TestRequestLogLevels(t *testing.T) {
+	tests := []struct {
+		name      string
+		target    string
+		errorRate string
+		want      string
+	}{
+		{"success logs at info", "/", "0", "info"},
+		{"probe logs at debug", "/health", "0", "debug"},
+		{"failure logs at error", "/", "1", "error"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ERROR_RATE", tc.errorRate)
+			cfg, err := loadConfig()
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+
+			var buf bytes.Buffer
+			h := newServer(cfg, newLogger(&buf, slog.LevelDebug, "test")).handler()
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, tc.target, nil))
+
+			var line map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+				t.Fatalf("log line is not JSON: %q", buf.String())
+			}
+			if line["level"] != tc.want {
+				t.Errorf("level = %v, want %v (status %v)", line["level"], tc.want, line["status"])
+			}
+		})
 	}
 }
 
