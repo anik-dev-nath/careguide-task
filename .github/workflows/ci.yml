@@ -128,6 +128,50 @@ jobs:
             echo "::endgroup::"
           done
 
+  monitoring:
+    runs-on: ubuntu-latest
+    env:
+      PROM_VERSION: 3.17.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: install promtool
+        run: |
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz" |
+            tar -xz --strip-components=1 "prometheus-${PROM_VERSION}.linux-amd64/promtool"
+
+      # prometheus.yml names the rule file by its in-container path, so put it
+      # where the config expects before checking the config.
+      - name: check config
+        run: |
+          sudo mkdir -p /etc/prometheus
+          sudo cp -r monitoring/prometheus/rules /etc/prometheus/rules
+          ./promtool check config monitoring/prometheus/prometheus.yml
+
+      - name: check and test rules
+        run: |
+          ./promtool check rules monitoring/prometheus/rules/alerts.yml
+          ./promtool test rules monitoring/prometheus/rules/alerts_test.yml
+
+      # Dummy credentials: the point is that compose refuses to render without
+      # them, which is the guard that keeps Grafana from booting on a default.
+      - name: compose config
+        env:
+          GF_SECURITY_ADMIN_USER: ci
+          GF_SECURITY_ADMIN_PASSWORD: ci
+        run: docker compose --profile monitoring config -q
+
+      - name: dashboards are valid json with fixed uids
+        run: |
+          for f in monitoring/grafana/dashboards/*.json; do
+            uid=$(jq -re .uid "$f")
+            jq -e 'has("id") | not' "$f" >/dev/null || {
+              echo "::error::$f carries a numeric id, which collides on import"
+              exit 1
+            }
+            echo "$f -> uid=$uid"
+          done
+
   image:
     runs-on: ubuntu-latest
     steps:
