@@ -1,0 +1,77 @@
+logging {
+  level  = "warn"
+  format = "logfmt"
+}
+
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  // Container names arrive with a leading slash from the Docker API.
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.relabel.containers.output
+  forward_to       = [loki.process.app.receiver]
+  refresh_interval = "15s"
+}
+
+loki.process "app" {
+  forward_to = [loki.write.default.receiver]
+
+  // Only the app emits JSON. Grafana, Prometheus and Loki log logfmt, and
+  // running them through a JSON parser would just produce parse errors.
+  stage.match {
+    selector = "{service=\"app\"}"
+
+    stage.json {
+      expressions = {
+        level      = "level",
+        path       = "path",
+        method     = "method",
+        status     = "status",
+        request_id = "request_id",
+      }
+    }
+
+    // level is the only promoted label. Every distinct combination of stream
+    // labels is a separate stream in Loki, and level has four values.
+    stage.labels {
+      values = {
+        level = "",
+      }
+    }
+
+    // path is bounded today but request_id is unbounded and status is
+    // user-influenced, so these stay queryable without creating streams.
+    stage.structured_metadata {
+      values = {
+        path       = "",
+        method     = "",
+        status     = "",
+        request_id = "",
+      }
+    }
+  }
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
