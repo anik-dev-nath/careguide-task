@@ -1,0 +1,170 @@
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: app stops answering scrapes
+    input_series:
+      - series: 'up{job="app", instance="app:8080"}'
+        values: "0+0x10"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: AppDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AppDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: app
+              instance: app:8080
+            exp_annotations:
+              summary: app instance is not responding to scrapes
+              description: app:8080 has failed every scrape for 1m.
+
+  - interval: 1m
+    name: 10% of requests fail with traffic above the floor
+    input_series:
+      - series: 'http_requests_total{method="GET", path="/", status="200"}'
+        values: "0+54x15"
+      - series: 'http_requests_total{method="GET", path="/", status="500"}'
+        values: "0+6x15"
+      - series: 'http_request_errors_total{method="GET", path="/"}'
+        values: "0+6x15"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AppHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: more than 5% of requests are failing
+              description: 5xx ratio is 0.10 of all requests.
+
+  # Half the requests fail, but at 2 requests a minute. This is the case the
+  # rate floor exists for.
+  - interval: 1m
+    name: high failure ratio on an idle service does not page
+    input_series:
+      - series: 'http_requests_total{method="GET", path="/", status="200"}'
+        values: "0+1x15"
+      - series: 'http_requests_total{method="GET", path="/", status="500"}'
+        values: "0+1x15"
+      - series: 'http_request_errors_total{method="GET", path="/"}'
+        values: "0+1x15"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AppHighErrorRate
+        exp_alerts: []
+
+  - interval: 1m
+    name: p95 latency above half a second
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="0.005"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="0.01"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="0.025"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="0.05"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="0.1"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="0.25"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="0.5"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="1"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="2.5"}'
+        values: "0+100x20"
+      - series: 'http_request_duration_seconds_bucket{method="GET", path="/", le="+Inf"}'
+        values: "0+100x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AppHighLatencyP95
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: p95 latency is above 500ms
+              description: p95 is 2.425s.
+
+  - interval: 1m
+    name: filesystem at 85% is a warning and not yet critical
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node-exporter", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: "15+0x20"
+      - series: 'node_filesystem_size_bytes{job="node-exporter", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: "100+0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: HostDiskUsageHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node-exporter
+              device: /dev/sda1
+              fstype: ext4
+              mountpoint: /
+            exp_annotations:
+              summary: filesystem is over 80% full
+              description: / is 85.0% used.
+      - eval_time: 16m
+        alertname: HostDiskUsageCritical
+        exp_alerts: []
+
+  - interval: 1m
+    name: filesystem at 95% is critical
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node-exporter", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: "5+0x20"
+      - series: 'node_filesystem_size_bytes{job="node-exporter", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: "100+0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostDiskUsageCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node-exporter
+              device: /dev/sda1
+              fstype: ext4
+              mountpoint: /
+            exp_annotations:
+              summary: filesystem is over 90% full
+              description: / is 95.0% used.
+
+  - interval: 1m
+    name: container at 95% of its memory limit
+    input_series:
+      - series: 'container_memory_working_set_bytes{name="hello-devops"}'
+        values: "95+0x10"
+      - series: 'container_spec_memory_limit_bytes{name="hello-devops"}'
+        values: "100+0x10"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              name: hello-devops
+            exp_annotations:
+              summary: container is close to its memory limit
+              description: hello-devops is at 0.95 of its memory limit.
+
+  # An unlimited container reports a limit of 0. Without the guard the division
+  # is +Inf and this would fire.
+  - interval: 1m
+    name: container with no memory limit never fires
+    input_series:
+      - series: 'container_memory_working_set_bytes{name="unlimited"}'
+        values: "10000+0x10"
+      - series: 'container_spec_memory_limit_bytes{name="unlimited"}'
+        values: "0+0x10"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []

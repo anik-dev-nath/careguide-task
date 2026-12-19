@@ -1,0 +1,39 @@
+Alerts fired against the running stack, not simulated.
+Host: WSL2 Ubuntu 24.04, docker compose monitoring profile.
+Date: 2026-12-17T18:50:56+06:00
+
+==============================================================
+AppHighErrorRate
+==============================================================
+Set ERROR_RATE=0.5 on the app and drove traffic for 7 minutes.
+
+before: inactive
+after 7m of 50% failures: firing
+  state:       firing
+  activeAt:    2026-12-17T12:51:56.123902673Z
+  labels:      {"alertname": "AppHighErrorRate", "severity": "critical"}
+  annotations: {"description": "5xx ratio is 0.27 of all requests.", "summary": "more than 5% of requests are failing"}
+
+==============================================================
+AppDown
+==============================================================
+Stopped the app container and waited past the 1m for clause.
+
+before: inactive
+after 110s stopped: firing
+  state:       firing
+  activeAt:    2026-12-17T12:58:56.123902673Z
+  labels:      {"alertname": "AppDown", "instance": "app:8080", "job": "app", "severity": "critical"}
+  annotations: {"description": "app:8080 has failed every scrape for 1m.", "summary": "app instance is not responding to scrapes"}
+
+after restart: inactive
+
+==============================================================
+Final state of every rule
+==============================================================
+  AppDown                    inactive
+  AppHighErrorRate           firing
+  AppHighLatencyP95          inactive
+  ContainerMemoryNearLimit   inactive
+  HostDiskUsageHigh          inactive
+  HostDiskUsageCritical      inactive

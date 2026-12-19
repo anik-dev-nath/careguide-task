@@ -1,0 +1,57 @@
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: "2024-01-01"
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # Structured metadata is what lets path, method, status and request_id be
+  # filterable without any of them becoming a stream label.
+  allow_structured_metadata: true
+  # Loki otherwise invents service_name and detected_level labels of its own,
+  # which duplicate the service and level labels Alloy already sets.
+  discover_service_name: []
+  discover_log_levels: false
+  retention_period: 168h
+  volume_enabled: true
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+
+# Without retention_enabled the retention_period above is ignored and the
+# filesystem fills up quietly.
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /loki/rules
+
+analytics:
+  reporting_enabled: false

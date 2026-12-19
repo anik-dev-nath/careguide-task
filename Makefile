@@ -6,7 +6,7 @@ CREATED  := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # docker-compose.yml reads VERSION through this.
 export APP_VERSION := $(VERSION)
 
-.PHONY: help test lint fmt build run image image-size scan up down logs
+.PHONY: help test lint fmt build run image image-size scan up down logs monitoring load rules
 
 help:
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -50,3 +50,14 @@ down: ## stop everything and remove volumes
 
 logs: ## follow the app logs
 	docker compose logs -f app
+
+monitoring: ## start the app plus prometheus, grafana, loki, alloy, node-exporter and cadvisor
+	docker compose --profile monitoring up -d --build
+	@echo "grafana: http://localhost:3000 (credentials from .env)"
+
+load: ## drive traffic at the local app so the dashboards have data
+	./scripts/load.sh --duration 120 --rate 8
+
+rules: ## validate and unit test the prometheus alert rules
+	promtool check rules monitoring/prometheus/rules/alerts.yml
+	promtool test rules monitoring/prometheus/rules/alerts_test.yml

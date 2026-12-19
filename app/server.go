@@ -96,9 +96,14 @@ func (s *server) observe(next http.Handler) http.Handler {
 			httpErrors.WithLabelValues(r.Method, route).Inc()
 		}
 
-		// Probes and scrapes run every few seconds and would bury the real traffic.
+		// Failures log at error so a level="error" filter in Loki lines up with
+		// the error rate panel. Probes and scrapes run every few seconds and
+		// would otherwise bury the real traffic.
 		level := slog.LevelInfo
-		if route == "/health" || route == "/metrics" {
+		switch {
+		case rec.status >= http.StatusInternalServerError:
+			level = slog.LevelError
+		case route == "/health" || route == "/metrics":
 			level = slog.LevelDebug
 		}
 		s.log.LogAttrs(r.Context(), level, "request",
