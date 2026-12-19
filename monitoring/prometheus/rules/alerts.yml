@@ -1,0 +1,91 @@
+groups:
+  - name: app
+    rules:
+      # Four consecutive missed scrapes at a 15s interval. A restart blip does
+      # not page, a dead process does.
+      - alert: AppDown
+        expr: up{job="app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: app instance is not responding to scrapes
+          description: '{{ $labels.instance }} has failed every scrape for 1m.'
+
+      # The rate floor stops one failure out of three requests on an idle
+      # service from paging. 5% for 5m burns a 99% monthly budget fast.
+      - alert: AppHighErrorRate
+        expr: |
+          sum(rate(http_request_errors_total[5m]))
+            / sum(rate(http_requests_total[5m])) > 0.05
+          and
+          sum(rate(http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: more than 5% of requests are failing
+          description: '5xx ratio is {{ $value | printf "%.2f" }} of all requests.'
+
+      # Sustained latency matters, a single slow GC does not survive 10m.
+      - alert: AppHighLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket[5m]))
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: p95 latency is above 500ms
+          description: 'p95 is {{ $value | printf "%.3f" }}s.'
+
+  - name: host
+    rules:
+      # Disks fill slowly, so the long window keeps a build or a log rotation
+      # from flapping this.
+      - alert: HostDiskUsageHigh
+        expr: |
+          100 - (
+            node_filesystem_avail_bytes{job="node-exporter"} * 100
+              / node_filesystem_size_bytes{job="node-exporter"}
+          ) > 80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: filesystem is over 80% full
+          description: '{{ $labels.mountpoint }} is {{ $value | printf "%.1f" }}% used.'
+
+      # Short window on purpose: this needs acting on before writes fail.
+      - alert: HostDiskUsageCritical
+        expr: |
+          100 - (
+            node_filesystem_avail_bytes{job="node-exporter"} * 100
+              / node_filesystem_size_bytes{job="node-exporter"}
+          ) > 90
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: filesystem is over 90% full
+          description: '{{ $labels.mountpoint }} is {{ $value | printf "%.1f" }}% used.'
+
+  - name: containers
+    rules:
+      # Working set is what the OOM killer looks at. The limit guard is not
+      # optional: an unlimited container reports a limit of 0, and dividing by
+      # it yields +Inf, which would fire on every unlimited container.
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          container_memory_working_set_bytes{name!=""}
+            / container_spec_memory_limit_bytes{name!=""} > 0.9
+          and
+          container_spec_memory_limit_bytes{name!=""} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: container is close to its memory limit
+          description: '{{ $labels.name }} is at {{ $value | printf "%.2f" }} of its memory limit.'
