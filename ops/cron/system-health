@@ -1,0 +1,12 @@
+# Alternative to the systemd timer. Install as /etc/cron.d/system-health.
+#
+# cron ignores exit codes: a warning and a critical look identical to it, and
+# the only signal is whatever reaches stdout or stderr. The systemd timer in
+# ops/systemd is the better option where systemd is available, because
+# SuccessExitStatus=1 lets `systemctl --failed` distinguish the two.
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+MAILTO=root
+
+*/5 * * * * root /usr/local/bin/system_health.sh --json --log-file /var/log/system-health/health_log.txt >/dev/null
