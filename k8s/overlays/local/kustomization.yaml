@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: hello-devops
+
+resources:
+  - ../../base
+
+images:
+  - name: hello-devops
+    newTag: 1.0.0
+
+# Both generators append a content hash to the name, so changing a value here
+# rolls the pods automatically instead of leaving them on stale config.
+configMapGenerator:
+  - name: hello-devops-config
+    literals:
+      - APP_ENV=local
+      - LOG_LEVEL=info
+      - PORT=8080
+      - SHUTDOWN_TIMEOUT=10s
+
+# secrets.env is gitignored. The app has no real secret today, so this carries
+# a sample value to show the wiring rather than pretending otherwise.
+secretGenerator:
+  - name: hello-devops-secret
+    envs:
+      - secrets.env

@@ -1,0 +1,18 @@
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: hello-devops
+
+# Two agents so the topology spread constraint and the rolling update have
+# somewhere to actually spread to.
+servers: 1
+agents: 2
+
+# Traefik and metrics-server ship with k3s, which is why Ingress and the HPA
+# work here without installing anything else. servicelb is left enabled on
+# purpose: k3d's load balancer reaches Traefik through it, and disabling it
+# leaves port 80 answering with an empty reply.
+ports:
+  - port: 8088:80
+    nodeFilters:
+      - loadbalancer

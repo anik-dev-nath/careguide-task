@@ -1,0 +1,21 @@
+HPA scaling under load, captured 2026-12-19T20:13:36+06:00
+
+NAME           REFERENCE                 TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+hello-devops   Deployment/hello-devops   cpu: <unknown>/70%   2         5         2          3h11m
+
+driving load through the ingress for 4 minutes
+hello-devops   Deployment/hello-devops   cpu: 216%/70%   2     5     2     3h12m
+hello-devops   Deployment/hello-devops   cpu: 5%/70%   2     5     5     3h13m
+hello-devops   Deployment/hello-devops   cpu: 37%/70%   2     5     5     3h13m
+hello-devops   Deployment/hello-devops   cpu: 16%/70%   2     5     5     3h14m
+hello-devops   Deployment/hello-devops   cpu: 32%/70%   2     5     5     3h14m
+hello-devops   Deployment/hello-devops   cpu: 14%/70%   2     5     5     3h15m
+hello-devops   Deployment/hello-devops   cpu: 35%/70%   2     5     5     3h15m
+hello-devops   Deployment/hello-devops   cpu: 22%/70%   2     5     5     3h16m
+hello-devops   Deployment/hello-devops   cpu: 5%/70%   2     5     5     3h16m
+hello-devops   Deployment/hello-devops   cpu: 2%/70%   2     5     5     3h17m
+
+after load
+NAME           REFERENCE                 TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+hello-devops   Deployment/hello-devops   cpu: 2%/70%   2         5         5          3h17m
+pods: 5

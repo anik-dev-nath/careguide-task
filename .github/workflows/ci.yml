@@ -128,6 +128,47 @@ jobs:
             echo "::endgroup::"
           done
 
+  k8s:
+    runs-on: ubuntu-latest
+    env:
+      KUBECONFORM_VERSION: 0.8.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: install kubeconform
+        run: |
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" |
+            tar -xz kubeconform
+
+      # secrets.env is gitignored, so the overlay needs the example copied in
+      # before kustomize can render the secretGenerator.
+      - name: build and validate manifests
+        run: |
+          cp k8s/overlays/local/secrets.env.example k8s/overlays/local/secrets.env
+          kubectl kustomize k8s/overlays/local | tee /tmp/rendered.yaml | head -5
+          ./kubeconform -strict -summary -verbose /tmp/rendered.yaml
+
+      - name: security context is actually set
+        run: |
+          python3 - <<'PY'
+          import sys, yaml
+          docs = [d for d in yaml.safe_load_all(open('/tmp/rendered.yaml')) if d]
+          dep = next(d for d in docs if d['kind'] == 'Deployment')
+          pod = dep['spec']['template']['spec']
+          c = pod['containers'][0]
+          checks = {
+              'runAsNonRoot': pod['securityContext'].get('runAsNonRoot') is True,
+              'readOnlyRootFilesystem': c['securityContext'].get('readOnlyRootFilesystem') is True,
+              'allowPrivilegeEscalation': c['securityContext'].get('allowPrivilegeEscalation') is False,
+              'capabilities dropped': c['securityContext']['capabilities']['drop'] == ['ALL'],
+              'resource limits': 'limits' in c['resources'] and 'requests' in c['resources'],
+              'probes': 'livenessProbe' in c and 'readinessProbe' in c,
+          }
+          for name, ok in checks.items():
+              print(('ok   ' if ok else 'FAIL ') + name)
+          sys.exit(0 if all(checks.values()) else 1)
+          PY
+
   monitoring:
     runs-on: ubuntu-latest
     env:

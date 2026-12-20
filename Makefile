@@ -6,7 +6,8 @@ CREATED  := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # docker-compose.yml reads VERSION through this.
 export APP_VERSION := $(VERSION)
 
-.PHONY: help test lint fmt build run image image-size scan up down logs monitoring load health rules
+.PHONY: help test lint fmt build run image image-size scan up down logs monitoring load health rules \
+	k8s-up k8s-deploy k8s-status k8s-rollout k8s-down
 
 help:
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -64,3 +65,24 @@ health: ## run the system health check against this machine
 rules: ## validate and unit test the prometheus alert rules
 	promtool check rules monitoring/prometheus/rules/alerts.yml
 	promtool test rules monitoring/prometheus/rules/alerts_test.yml
+
+k8s-up: ## create the local k3d cluster
+	k3d cluster create --config k8s/k3d-cluster.yaml
+
+k8s-deploy: image ## import the image and apply the local overlay
+	@test -f k8s/overlays/local/secrets.env || \
+		{ echo "copy k8s/overlays/local/secrets.env.example to secrets.env first"; exit 1; }
+	k3d image import $(APP_NAME):$(VERSION) -c $(APP_NAME)
+	kubectl apply -k k8s/overlays/local
+	kubectl -n $(APP_NAME) rollout status deployment/$(APP_NAME) --timeout=180s
+	@echo "app: curl -H 'Host: app.localhost' http://localhost:8088/"
+
+k8s-status: ## show pods, service, ingress and hpa
+	kubectl -n $(APP_NAME) get pods -o wide
+	kubectl -n $(APP_NAME) get service,ingress,hpa
+
+k8s-rollout: ## roll forward and undo while counting failed requests
+	./scripts/k8s-rollout-demo.sh
+
+k8s-down: ## delete the local cluster
+	k3d cluster delete $(APP_NAME)
