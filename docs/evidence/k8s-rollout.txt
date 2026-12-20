@@ -1,9 +1,12 @@
+Rolling update and rollback through the ingress, captured 2026-12-20T16:33:08+06:00
+Cluster: k3d v1.35.5+k3s1, 1 server + 2 agents, 2 replicas.
+
 == current state
-NAME           READY   UP-TO-DATE   AVAILABLE   AGE     CONTAINERS   IMAGES               SELECTOR
-hello-devops   2/2     2            2           3h10m   app          hello-devops:1.0.0   app.kubernetes.io/name=hello-devops
-NAME                            READY   STATUS    RESTARTS        AGE     IP           NODE                       NOMINATED NODE   READINESS GATES
-hello-devops-7956c869c7-4b5d8   1/1     Running   3 (5m30s ago)   3h10m   10.42.1.9    k3d-hello-devops-agent-0   <none>           <none>
-hello-devops-7956c869c7-lc4ph   1/1     Running   5 (4m46s ago)   3h10m   10.42.2.21   k3d-hello-devops-agent-1   <none>           <none>
+NAME           READY   UP-TO-DATE   AVAILABLE   AGE    CONTAINERS   IMAGES               SELECTOR
+hello-devops   2/2     2            2           3h8m   app          hello-devops:1.0.0   app.kubernetes.io/name=hello-devops
+NAME                            READY   STATUS    RESTARTS   AGE     IP           NODE                        NOMINATED NODE   READINESS GATES
+hello-devops-5c779b8b78-75vgj   1/1     Running   0          5m33s   10.42.2.39   k3d-hello-devops-agent-0    <none>           <none>
+hello-devops-5c779b8b78-dhkxt   1/1     Running   0          6m14s   10.42.0.17   k3d-hello-devops-server-0   <none>           <none>
 
 == building and importing hello-devops:1.1.0
 
@@ -20,7 +23,7 @@ Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pend
 Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pending termination...
 Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pending termination...
 deployment "hello-devops" successfully rolled out
-after roll forward: 207 requests, 0 not 200
+after roll forward: 136 requests, 0 not 200
 
 == rolling back
 Warning: resource deployments/hello-devops was previously managed with 'kubectl apply'. Rolling back will not update the kubectl.kubernetes.io/last-applied-configuration annotation, which may cause unexpected behavior on future 'kubectl apply' operations. Consider using 'kubectl apply' with your previous configuration file instead.
@@ -33,20 +36,20 @@ Waiting for deployment "hello-devops" rollout to finish: 1 out of 2 new replicas
 Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pending termination...
 Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pending termination...
 Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pending termination...
-Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pending termination...
 deployment "hello-devops" successfully rolled out
-after rollback: 333 requests, 0 not 200
+after rollback: 276 requests, 0 not 200
 
 == rollout history
 deployment.apps/hello-devops 
 REVISION  CHANGE-CAUSE
-2         roll forward to 1.1.0
-3         <none>
+1         <none>
+3         roll forward to 1.1.0
+4         <none>
 
 
 == running image after the rollback
 hello-devops:1.0.0
 
 == result
-total across both operations: 355 requests, 0 not 200
+total across both operations: 294 requests, 0 not 200
 zero failed requests through the ingress
