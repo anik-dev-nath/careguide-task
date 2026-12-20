@@ -22,6 +22,6 @@ spec:
           averageUtilization: 70
   behavior:
     scaleDown:
-      # Default is 5 minutes. Longer here so a brief dip in traffic does not
-      # remove capacity that is about to be needed again.
+      # Same as the controller default. Spelled out so the window a brief dip
+      # in traffic has to survive is visible next to the target.
       stabilizationWindowSeconds: 300
