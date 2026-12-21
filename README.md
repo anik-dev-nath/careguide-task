@@ -467,3 +467,166 @@ What changes when this stops being a laptop:
 - Argo CD or Flux reconciles the manifests, so `kubectl apply` stops being how things change.
 - Metrics go to kube-prometheus-stack or Amazon Managed Prometheus rather than a single
   Prometheus container.
+
+## Observability
+
+Six services, all pinned: Prometheus v3.17.0, Grafana 13.4.0, Loki 3.7.11, Alloy v1.23.0,
+Node Exporter v1.13.1 and cAdvisor v0.55.1. Prometheus scrapes six targets every 15 seconds
+(the app, Node Exporter, cAdvisor, and Prometheus, Loki and Alloy themselves) and keeps 15
+days or 2GB, whichever comes first. Loki keeps 168 hours, enforced by a compactor with
+`retention_enabled: true`.
+
+### Dashboards
+
+All three are provisioned from JSON in `monitoring/grafana/dashboards/`, with datasources
+referenced by fixed UID so they work on a fresh volume.
+
+| Dashboard | Panels | Screenshot |
+|---|---|---|
+| Application | req/s, error %, p95 and instances up as stats; requests/s by path; error rate %; latency p50/p95/p99; a Loki logs panel beside the error rate | `docs/images/dashboard-application.png` |
+| Host | CPU %, load average, memory used %, disk used % per mount, disk I/O, network rx/tx | `docs/images/dashboard-host.png` |
+| Containers | CPU per container, memory working set per container, memory as % of limit with a dashed line at 90% | `docs/images/dashboard-containers.png` |
+
+![Application dashboard](docs/images/dashboard-application.png)
+
+Every panel was checked by querying Grafana's `/api/ds/query` for each one: all 18 returned
+data and none returned an error.
+
+### Alerts
+
+Six rules, each with unit tests in `monitoring/prometheus/rules/alerts_test.yml` that
+`promtool test rules` runs in CI.
+
+| Alert | Condition | for | Severity | Why that threshold and window |
+|---|---|---|---|---|
+| AppDown | `up{job="app"} == 0` | 1m | critical | Four consecutive missed scrapes at 15s. A restart blip does not page, a dead process does |
+| AppHighErrorRate | 5xx ratio > 5% and > 0.1 req/s | 5m | critical | 5% sustained for 5m burns a 99% monthly budget fast. The rate floor stops one failure in three requests on an idle service from paging |
+| AppHighLatencyP95 | p95 > 500ms | 10m | warning | Sustained latency matters. A single slow GC does not survive 10 minutes |
+| HostDiskUsageHigh | > 80% used | 15m | warning | Disks fill slowly, so a long window keeps a build or a log rotation from flapping it |
+| HostDiskUsageCritical | > 90% used | 5m | critical | Short on purpose. This needs acting on before writes start failing |
+| ContainerMemoryNearLimit | working set / limit > 90%, limit > 0 | 5m | warning | Working set is what the OOM killer looks at. 5m skips short GC peaks |
+
+Two of those tests are negative cases, and they are the ones worth having: a 50% failure
+ratio on an idle service must *not* page, and a container with no memory limit must not
+fire. An unlimited container reports a limit of 0, and dividing by it gives `+Inf`, which
+would otherwise fire on every unlimited container in the stack.
+
+I fired two of them for real rather than trusting the expressions. With `ERROR_RATE=0.5` and
+7 minutes of traffic, AppHighErrorRate went from inactive to firing. Stopping the app
+container and waiting past the 1 minute window fired AppDown, and restarting it cleared.
+Both captured in `docs/evidence/alerts-fired.txt`, with a screenshot in
+`docs/images/alerts-firing.png`.
+
+### Log labels
+
+Alloy discovers containers through the Docker socket, parses the app's JSON logs, and
+promotes exactly one field to a stream label.
+
+| Field | Where it goes | Why |
+|---|---|---|
+| `service`, `container` | stream label | Bounded by the number of containers |
+| `level` | stream label | Five possible values, and the field you filter on first |
+| `path` | structured metadata | The route is bounded, but combined with the others it multiplies streams |
+| `method`, `status` | structured metadata | Same reason |
+| `request_id` | structured metadata | Unbounded by definition. One stream per request would be pathological |
+
+Every distinct label combination is a separate Loki stream with its own chunks, so labels
+are a storage decision, not a convenience. Structured metadata keeps the dropped fields
+filterable in Explore without fragmenting storage. Verified against the running stack:
+
+```
+$ wget -qO- http://loki:3100/loki/api/v1/labels
+{"status":"success","data":["__stream_shard__","container","level","service"]}
+```
+
+`__stream_shard__` is Loki's own. The other three are the only labels Alloy sets.
+
+### Privileged mounts
+
+Collecting host and container metrics needs access that is worth being explicit about.
+
+| Service | Access | Why it needs it | What it means |
+|---|---|---|---|
+| cAdvisor | `privileged: true` | Reads cgroups, namespaces and the Docker state directory | Effectively root on the host. The narrower path is dropping to specific capabilities and `/sys` mounts, which upstream does not support cleanly |
+| cAdvisor | `/dev/kmsg` | OOM kill detection | Kernel log read access |
+| cAdvisor | `/:/rootfs:ro`, `/var/run:/var/run:ro`, `/sys:/sys:ro`, `/var/lib/docker:/var/lib/docker:ro` | Container discovery and per-container stats | Read access to the whole host filesystem |
+| Node Exporter | `pid: host` | Process and filesystem metrics from the host namespace | Can see every process on the host |
+| Node Exporter | `/proc`, `/sys`, `/` read-only | The metrics themselves | Read access to the whole host filesystem |
+| Alloy | `/var/run/docker.sock:ro` | Container discovery and log streaming | **Read-only on the socket file does not restrict the API.** Anything that can talk to the Docker socket can start a privileged container, which is root on the host |
+
+The honest fix for the last one is a socket proxy that allows only container list and logs
+endpoints, and nothing else. I did not add one, so it stays a known gap rather than a
+pretend mitigation.
+
+Node Exporter deliberately has no published port. It reports from inside the internal
+network only. One caveat specific to this machine: the "host" it measures is the WSL2 VM,
+not Windows. The filesystem collector excludes `9p` and `drvfs`, which is how WSL2 exposes
+the Windows drives, because without that exclusion Node Exporter reports the laptop's C:
+drive as a host filesystem and the disk alerts sit in pending forever on space nobody can
+reclaim from the server.
+
+### Walking an error spike
+
+This is the path I actually followed, with the numbers from that run. Reproduce it by
+setting `ERROR_RATE=0.2` in `.env`, restarting the app and running
+`./scripts/load.sh --duration 120 --rate 8`.
+
+1. **The Application dashboard shows the spike.** The error rate panel lifts off zero and
+   the stat row shows the 5-minute ratio. In my run it read 11.9%. Requests/s by path shows
+   which route is failing: `/` had 73 of its 329 requests return 500, while `/health` and
+   `/metrics` stayed clean. That already rules out "everything is broken" and points at one
+   handler.
+2. **The logs panel beside it shows why.** It queries `{service="app", level="error"}` over
+   the same time range, so the lines and the graph move together. Each line carries a
+   `request_id` in structured metadata. I picked `76167906ac4a2d93`, a `GET /` that returned
+   500 in 0.053ms.
+3. **Explore follows that one request.** `{service="app"} | json | request_id = "76167906ac4a2d93"`
+   pulls every line for it. The duration says it failed immediately rather than timing out,
+   which means the handler decided to fail, not that something downstream was slow. (In this
+   case that is exactly right: `ERROR_RATE` makes the handler return 500 on purpose.)
+4. **The Containers dashboard rules out resources.** CPU and memory working set per
+   container, and memory as a percentage of the limit with a dashed line at 90%. If the app
+   were near its 128M limit this is where it would show, and it was not.
+5. **The Host dashboard rules out the machine.** CPU, load, memory, disk per mount and
+   network. Also clean, which is what you want before you go back to the code.
+
+Left running, AppHighErrorRate moves to `pending` as soon as the ratio crosses 5% and fires
+once it stays there for 5 minutes. Seeing `pending` is a useful intermediate state: the rule
+is matching, the window has not elapsed.
+
+## Security considerations
+
+**Secrets.** There are no long-lived credentials anywhere in this repository. CI gets
+short-lived AWS tokens through OIDC, scoped by branch for pushes and by GitHub environment
+for deploys. The instance pulls from ECR with its instance profile. Grafana's password comes
+from a gitignored `.env` and the container refuses to start without it. `git diff --cached`
+was read before each commit, and the history carries no `.env`, state file, kubeconfig or
+webhook URL.
+
+**Image supply chain.** Both base images are pinned by digest, not tag, so a rebuild cannot
+silently pick up a different base. Every GitHub Action is pinned to a full commit SHA. Trivy
+runs twice: a gate that fails the build on fixable CRITICAL findings, and a report that
+shows everything at HIGH and above without blocking.
+
+**Runtime.** The container runs as UID 65532 on a read-only root filesystem with all
+capabilities dropped and `no-new-privileges`. On Kubernetes it adds `runAsNonRoot`,
+`seccompProfile: RuntimeDefault` and `automountServiceAccountToken: false`, since the app
+never calls the API server.
+
+**Network exposure.** The EC2 security group allows inbound 80 from the configured CIDR and
+nothing else. No port 22, no key pair. Outbound is 443 for ECR, SSM and CloudWatch, plus 53
+to the VPC resolver. That last rule is not decoration: the instinct is "outbound 443 only",
+and an instance with only 443 outbound resolves nothing and fails every AWS call.
+
+**IMDS.** IMDSv2 is required with a hop limit of 1. A container on the bridge network is one
+hop away from the instance, so a compromised container cannot read instance credentials from
+the metadata service. The deploy script runs on the host, so it still can.
+
+**IAM.** The `ci-push` role can push to one ECR repository. The `ci-deploy` role can send one
+SSM document to instances tagged `App=hello-devops` and read the results. The instance
+profile can pull from one repository and write to one log group. The exception I would flag
+in a review is `AmazonSSMManagedInstanceCore`, which is AWS-managed and broader than this
+instance needs; replacing it with a hand-written policy is on the list below.
+
+**What is still open.** The Docker socket mount described above, no NetworkPolicies on the
+Kubernetes side, and a single instance with no WAF in front of it.
