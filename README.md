@@ -285,3 +285,185 @@ The monitoring stack lives in the main `docker-compose.yml` under `profiles: [mo
 rather than in a `docker-compose.monitoring.yml`. One file means the app and the things
 watching it share one network definition and one set of names, and the difference between
 "just the app" and "the app plus monitoring" is one flag.
+
+## CI/CD
+
+### On a pull request
+
+`ci.yml` runs eight jobs in parallel. Every action is pinned to a full commit SHA with the
+tag in a trailing comment, because tags move and a tag is a supply-chain hole.
+
+| Job | What it does |
+|---|---|
+| `go` | golangci-lint, `go test -race` with coverage, total written to the step summary, fails under 70% |
+| `dockerfile` | hadolint |
+| `shell` | shellcheck over every `*.sh` |
+| `image` | buildx build with GHA cache, then Trivy on the image |
+| `terraform` | `fmt -check`, `init -backend=false`, `validate` and tflint for every root |
+| `k8s` | renders the overlay, kubeconform `-strict`, then asserts the securityContext survived |
+| `monitoring` | `promtool check config`, `check rules`, `test rules`, and `compose config -q` |
+| `workflows` | actionlint |
+
+The Trivy gate fails on CRITICAL with `ignore-unfixed: true`, so it only blocks on findings
+the author can act on. A second Trivy run that cannot fail the build writes a HIGH and
+CRITICAL table to the step summary, so unfixed problems stay visible instead of being
+silently dropped.
+
+I proved the gate rather than trusting it. On a throwaway branch I swapped the runtime base
+for an old point release of a supported distro, opened a PR, and the `image` job failed with
+`Total: 5 (CRITICAL: 5)` and exit code 1. The log is in `docs/evidence/trivy-gate.txt` and
+that branch was closed unmerged. Picking a base for that test took three tries: `alpine:3.14`,
+`debian:11-slim` and `ubuntu:20.04` all reported zero criticals under `--ignore-unfixed`,
+because those releases are end-of-life and their CVEs have no fix to point at.
+
+The `k8s` job asserts the hardening because a Kustomize overlay can drop a field and still
+render valid YAML that kubeconform accepts. It checks `runAsNonRoot`, `readOnlyRootFilesystem`,
+`allowPrivilegeEscalation: false`, dropped capabilities, both resource blocks and both probes.
+
+### On a push to main
+
+1. `build` assumes the `ci-push` role through OIDC, builds `linux/amd64` and `linux/arm64`
+   with `cache-from/to: type=gha,mode=max`, pushes both tags and outputs the digest.
+2. `scan` runs Trivy against the pushed digest, not a rebuild, and fails on CRITICAL. A
+   rebuild would be a different artifact, so scanning the digest means the thing that was
+   cleared is the thing that ships.
+3. `deploy-staging` calls `deploy.yml` with the `sha-` tag.
+
+Production is never built again. `promote.yml` is a `workflow_dispatch` that takes an
+`image_tag` and calls the same `deploy.yml` against the `production` environment, which
+requires a manual approval.
+
+### Variables
+
+There are no long-lived secrets. Every value below is a GitHub Actions *variable*, not a
+secret, and none of them is sensitive on its own.
+
+| Variable | Level | Why it is not a secret |
+|---|---|---|
+| `AWS_REGION` | repository | `ap-south-1` is in this README |
+| `ECR_REPOSITORY` | repository | A registry URL. Pushing to it still needs the role |
+| `AWS_PUSH_ROLE_ARN` | repository | An ARN is an identifier. Assuming it requires a token whose subject matches `ref:refs/heads/main` |
+| `AWS_DEPLOY_ROLE_ARN` | environment | Same, scoped to `environment:staging` or `environment:production` |
+| `APP_URL` | environment | The public URL the smoke test hits |
+
+The ARNs contain the account ID, which is why they are variables rather than hardcoded in
+the workflow files of a public repository. An account ID is not a credential, but there is
+no reason to publish it either.
+
+## Deployment and rollback
+
+A release reaches staging automatically on merge and production only when I dispatch
+`promote.yml` and approve the environment. The approval rule is backed by IAM, not just by
+GitHub: the `ci-deploy` trust policy keys on the `environment:production` subject claim, so
+both layers have to agree before a production deploy can get a token.
+
+On the instance, `deploy-app <tag>` pulls the new image **before** it touches the running
+container, so a bad tag or a registry outage fails while the current container is still
+serving. Then it replaces the container, waits up to 30 seconds for `/health` on localhost,
+and rolls back to the previous tag if that never goes green. State is two files,
+`/var/lib/app/current` and `/var/lib/app/previous`.
+
+The workflow adds a second check from outside: it curls `/health` and confirms `/` reports
+the expected version, with retries. If that fails it sends `deploy-app --rollback` and fails
+the job naming the tag it rolled back to.
+
+Those two rollback paths overlap, and getting it wrong is easy. If `deploy-app` itself
+failed, it has *already* rolled back and written the previous tag into `current`. Sending
+`--rollback` on top of that would read `previous`, which now points one version further
+back, and quietly deploy the wrong thing. So the workflow only sends `--rollback` when the
+deploy step succeeded and the external smoke test failed. When the deploy step itself
+failed, it reports what the instance already did.
+
+Manual paths, in order of how much I would trust them under pressure:
+
+1. `gh workflow run promote.yml -f image_tag=sha-<older>` to put a known-good image back.
+2. `deploy-app --rollback` over SSM, which flips to the previous tag on that instance.
+3. `kubectl rollout undo deployment/hello-devops -n hello-devops` on Kubernetes.
+
+**One instance means a few seconds of downtime on every EC2 deploy.** The container is
+stopped and replaced in place. Production would put the instances in an autoscaling group
+behind an ALB and replace them with an instance refresh, or move to ECS or EKS and get
+rolling updates from the scheduler. The Kubernetes side of this repo already behaves that
+way, which is part of why it is here.
+
+## Kubernetes
+
+The local cluster is k3d: one server, two agents, port 8088 on the load balancer. k3s
+bundles Traefik and metrics-server, so the Ingress and the HPA work without installing
+anything extra. `servicelb` is left enabled on purpose, because k3d reaches Traefik through
+it and disabling it leaves port 8088 answering with an empty reply.
+
+Zero downtime is three settings working together, not one:
+
+- `maxUnavailable: 0` with `maxSurge: 1`, so two pods stay in service throughout.
+- `minReadySeconds: 5`, so a container that crashes right after its first successful probe
+  fails the rollout instead of passing it.
+- A `preStop` sleep of 5 seconds, because endpoint removal and SIGTERM race each other.
+  Without it Traefik can still route to a pod that is already shutting down. It uses the
+  native `sleep` lifecycle action rather than `exec sleep 5`, since distroless has no shell.
+  That action needs Kubernetes 1.29 or newer; this cluster runs v1.35.5+k3s1.
+
+### Rolling update and rollback, measured
+
+`scripts/k8s-rollout-demo.sh` probes through the ingress every 100ms while it rolls forward
+to a new version and then undoes it, so "zero downtime" is a count rather than a claim. Full
+output is in `docs/evidence/k8s-rollout.txt`. Trimmed:
+
+```
+== rolling update to 1.1.0
+deployment.apps/hello-devops image updated
+Waiting for deployment "hello-devops" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "hello-devops" rollout to finish: 1 old replicas are pending termination...
+deployment "hello-devops" successfully rolled out
+after roll forward: 136 requests, 0 not 200
+
+== rolling back
+deployment.apps/hello-devops rolled back
+deployment "hello-devops" successfully rolled out
+after rollback: 276 requests, 0 not 200
+
+== rollout history
+REVISION  CHANGE-CAUSE
+3         roll forward to 1.1.0
+4         <none>
+
+== running image after the rollback
+hello-devops:1.0.0
+
+== result
+total across both operations: 294 requests, 0 not 200
+zero failed requests through the ingress
+```
+
+### Autoscaling, measured
+
+Load through the ingress took the HPA from 2 replicas to 5. Full output in
+`docs/evidence/k8s-hpa.txt`:
+
+```
+NAME           REFERENCE                 TARGETS         MINPODS   MAXPODS   REPLICAS
+hello-devops   Deployment/hello-devops   cpu: 216%/70%   2         5         2
+hello-devops   Deployment/hello-devops   cpu: 5%/70%     2         5         5
+```
+
+216% looks dramatic until you notice what it is a percentage of. Utilization is measured
+against the CPU *request* of 50m, not the 250m limit, so the HPA adds a pod at about 35m per
+pod. If you want it to scale near the limit, raise the request.
+
+### On EKS
+
+What changes when this stops being a laptop:
+
+- Traefik becomes an ALB through the AWS Load Balancer Controller, with the Ingress
+  annotated for it.
+- The Secret comes from Secrets Manager through the External Secrets Operator, instead of
+  from a file next to the manifests.
+- Nodes come from Karpenter, or a Cluster Autoscaler if the node shapes are fixed.
+- Pod IAM comes from EKS Pod Identity or IRSA, not from an instance profile shared by
+  everything on the node.
+- Images are pulled from ECR by digest, and pods spread across AZs with a
+  `topologySpreadConstraint` on `topology.kubernetes.io/zone` as well as hostname.
+- NetworkPolicies, which this cluster has none of. Right now any pod can reach any pod.
+- Argo CD or Flux reconciles the manifests, so `kubectl apply` stops being how things change.
+- Metrics go to kube-prometheus-stack or Amazon Managed Prometheus rather than a single
+  Prometheus container.
