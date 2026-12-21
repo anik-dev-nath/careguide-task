@@ -630,3 +630,98 @@ instance needs; replacing it with a hand-written policy is on the list below.
 
 **What is still open.** The Docker socket mount described above, no NetworkPolicies on the
 Kubernetes side, and a single instance with no WAF in front of it.
+
+## Cost estimate
+
+This is what a production shape would cost, not what this repository provisions. Staging is
+one `t3.micro` with an Elastic IP and no load balancer, which is a fraction of the below.
+
+Assumptions: two `t3.small` instances across two AZs behind an ALB, 730 hours in a month,
+20GB gp3 root volume each, four public IPv4 addresses (two for the ALB, two for the
+instances), an average of 1 LCU, 5GB of logs a month into CloudWatch with 30-day retention,
+1GB in ECR, and 50GB of data transfer out. On-demand, no Savings Plan, no free tier, taxes
+excluded.
+
+Prices checked 2026-12-21 for `ap-south-1` (Asia Pacific, Mumbai) from the AWS Price List
+API bulk files at `pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<service>/current/ap-south-1/index.csv`.
+
+| Unit price | Value |
+|---|---|
+| t3.small, Linux, on-demand | $0.0224 per hour |
+| gp3 provisioned storage | $0.0912 per GB-month |
+| Application Load Balancer | $0.0239 per ALB-hour |
+| ALB capacity unit | $0.008 per LCU-hour |
+| Public IPv4 address, in use | $0.005 per hour |
+| CloudWatch Logs ingestion, Standard class | $0.67 per GB |
+| CloudWatch Logs storage | $0.03 per GB-month |
+| ECR storage | $0.10 per GB-month |
+| Data transfer out, first 10TB | $0.1093 per GB |
+
+| Line item | Calculation | Monthly |
+|---|---|---|
+| EC2, 2 × t3.small | 2 × 0.0224 × 730 | $32.70 |
+| Root volumes, 2 × 20GB gp3 | 40 × 0.0912 | $3.65 |
+| ALB hours | 0.0239 × 730 | $17.45 |
+| ALB LCUs | 1 × 0.008 × 730 | $5.84 |
+| Public IPv4, 4 addresses | 4 × 0.005 × 730 | $14.60 |
+| CloudWatch Logs ingestion, 5GB | 5 × 0.67 | $3.35 |
+| CloudWatch Logs storage, 5GB | 5 × 0.03 | $0.15 |
+| ECR storage, 1GB | 1 × 0.10 | $0.10 |
+| Data transfer out, 50GB | 50 × 0.1093 | $5.47 |
+| | | **$83.31** |
+
+Two things stand out. The load balancer and its addresses cost more than the compute does at
+this size, which is the usual shape of a small deployment and the argument for putting
+several services behind one ALB. And CloudWatch Logs ingestion at $0.67/GB is the line that
+grows fastest if the app ever gets chatty: switching that log group to the Essentials class
+halves it to $0.335/GB, and debug logging in production would dominate the bill long before
+the instances did.
+
+## Evidence
+
+Everything claimed above that was measured rather than designed:
+
+| File | What it shows |
+|---|---|
+| `docs/evidence/k8s-rollout.txt` | A rolling update and `rollout undo` with 294 requests and 0 non-200s through the ingress |
+| `docs/evidence/k8s-hpa.txt` | The HPA scaling from 2 to 5 replicas under load |
+| `docs/evidence/alerts-fired.txt` | AppHighErrorRate and AppDown driven to firing against the running stack, then cleared |
+| `docs/evidence/trivy-gate.txt` | The CI image job failing on 5 CRITICAL findings, proving the gate |
+| `docs/images/dashboard-application.png` | The Application dashboard with traffic and an error spike |
+| `docs/images/dashboard-host.png` | The Host dashboard |
+| `docs/images/dashboard-containers.png` | The Containers dashboard |
+| `docs/images/alerts-firing.png` | Grafana's alert list with a rule firing |
+
+**No AWS resources were ever created, so there is nothing to destroy and no bill.** The
+Terraform in this repository has not been applied. See the gap below.
+
+## What I would improve with more time
+
+The real gaps, in the order I would fix them.
+
+1. **Apply the Terraform.** This is the big one. I had no working AWS credentials on this
+   machine, so `terraform plan`, `terraform apply`, the SSM deploy, the release pipeline end
+   to end and the rollback demo have never run. The code is formatted, validated and
+   tflint-clean across all four roots, and the workflows are actionlint-clean, but validated
+   is not applied. A reviewer should treat the EC2 path as unproven.
+2. **Put a socket proxy in front of Alloy.** Read-only on `docker.sock` mitigates nothing.
+   A proxy allowing only container list and logs turns root-on-the-host into something
+   closer to the access it actually needs.
+3. **Replace `AmazonSSMManagedInstanceCore`** with a hand-written policy covering the SSM
+   actions this instance uses, instead of an AWS-managed policy that covers many it does not.
+4. **Make the EC2 path zero-downtime.** An autoscaling group behind the ALB with an instance
+   refresh, rather than stopping and replacing a container on one box.
+5. **NetworkPolicies on Kubernetes.** Right now any pod can reach any pod. Default-deny plus
+   explicit allows for ingress to the app and egress to DNS.
+6. **Stop duplicating the image tag.** The local overlay pins `newTag: 1.0.0` independently
+   of the `VERSION` file, so bumping a version means editing both. Fine for a local overlay,
+   wrong anywhere the tag should come from CI.
+7. **SBOM and signing.** Syft for an SBOM attached to the release and Cosign keyless signing,
+   so what ran through the scanner can be verified later.
+8. **Loki is single-binary on a filesystem.** That is right for a laptop and wrong for
+   production, where it would be S3-backed with the read and write paths split.
+9. **A webhook on the health script.** `HEALTH_WEBHOOK_URL` posting a line when the status is
+   not 0, so the script is useful without someone reading the log.
+
+## AI usage
+
