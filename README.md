@@ -160,3 +160,128 @@ make k8s-status
 curl -H "Host: app.localhost" http://localhost:8088/
 make k8s-down
 ```
+
+## Architecture
+
+From a commit to a running container on EC2:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"background": "#FFFFFF", "primaryColor": "#FFFFFF", "primaryTextColor": "#000000", "primaryBorderColor": "#000000", "lineColor": "#000000", "secondaryColor": "#E5E5E5", "tertiaryColor": "#E5E5E5", "clusterBkg": "#E5E5E5", "clusterBorder": "#000000", "fontFamily": "monospace"}}}%%
+flowchart LR
+  dev[commit] --> pr[pull request]
+  pr --> ci[ci.yml<br/>lint, test, scan]
+  ci --> merge[merge to main]
+  merge --> rel[release.yml<br/>build amd64 + arm64]
+  rel --> ecr[(ECR<br/>sha-abc1234<br/>1.0.0)]
+  rel --> scan[trivy on the digest]
+  scan --> dep[deploy.yml]
+  dep -->|ssm send-command| ec2[EC2 instance<br/>deploy-app tag]
+  ec2 --> health{smoke test<br/>/health}
+  health -->|pass| done[done]
+  health -->|fail| rb[deploy-app --rollback]
+  ec2 -->|awslogs| cw[(CloudWatch Logs)]
+```
+
+The same image on Kubernetes:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"background": "#FFFFFF", "primaryColor": "#FFFFFF", "primaryTextColor": "#000000", "primaryBorderColor": "#000000", "lineColor": "#000000", "secondaryColor": "#E5E5E5", "tertiaryColor": "#E5E5E5", "clusterBkg": "#E5E5E5", "clusterBorder": "#000000", "fontFamily": "monospace"}}}%%
+flowchart LR
+  client[curl<br/>Host: app.localhost] --> lb[k3d load balancer<br/>:8088]
+  lb --> tr[Traefik Ingress]
+  tr --> svc[Service<br/>ClusterIP]
+  svc --> p1[pod]
+  svc --> p2[pod]
+  subgraph cfg[config]
+    cm[ConfigMap]
+    sec[Secret]
+  end
+  cfg -.envFrom.-> p1
+  cfg -.envFrom.-> p2
+  hpa[HPA<br/>cpu 70%, 2-5] -.scales.-> svc
+  pdb[PodDisruptionBudget<br/>minAvailable 1] -.guards.-> svc
+```
+
+Metrics and logs:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"background": "#FFFFFF", "primaryColor": "#FFFFFF", "primaryTextColor": "#000000", "primaryBorderColor": "#000000", "lineColor": "#000000", "secondaryColor": "#E5E5E5", "tertiaryColor": "#E5E5E5", "clusterBkg": "#E5E5E5", "clusterBorder": "#000000", "fontFamily": "monospace"}}}%%
+flowchart LR
+  app[app<br/>/metrics] --> prom[Prometheus<br/>15s, 15d]
+  ne[Node Exporter<br/>host cpu, mem, disk] --> prom
+  ca[cAdvisor<br/>per container] --> prom
+  sock[/docker.sock/] --> alloy[Alloy<br/>discovery + json parse]
+  alloy --> loki[(Loki<br/>168h)]
+  prom --> graf[Grafana<br/>:3000]
+  loki --> graf
+  prom --> rules[alert rules<br/>6 rules]
+```
+
+## Design decisions
+
+| Area | Choice | Main alternative | Why this one |
+|---|---|---|---|
+| Language | Go, standard library only | Node, Python | Static binary, no runtime in the image, `net/http` covers all of it |
+| Runtime image | distroless static | Alpine | No shell, no package manager, smaller attack surface |
+| Registry | ECR | GHCR | The deploy target is AWS, so the instance role can pull without a credential |
+| Deploy mechanism | SSM Run Command | SSH | No port 22, no key pair, no secret to rotate |
+| Compute | EC2 | ECS, EKS | The brief asked for EC2, and one instance is honest about what it is |
+| State locking | S3 `use_lockfile` | DynamoDB table | Native since 2024, one fewer resource to create and destroy |
+| Local Kubernetes | k3d | kind | k3s bundles Traefik and metrics-server, so Ingress and the HPA work out of the box |
+| Config layering | Kustomize | Helm | Two environments and no templating needed, so the plain manifests stay readable |
+
+### distroless over Alpine
+
+The final stage is `gcr.io/distroless/static-debian12:nonroot`, pinned by digest. It has no
+shell, no package manager and no libc beyond what a static binary needs, which takes a whole
+class of container escapes off the table. The cost is debugging: there is no `sh` to exec
+into. I accepted that because `kubectl debug` and an ephemeral container solve it when it
+matters, and because the alternative is shipping a shell to production for the convenience
+of the person debugging it.
+
+It is also what makes the 20.3MB image possible. Most of that is the Go binary.
+
+The same decision is why the Docker `HEALTHCHECK` calls `/app healthcheck`, a subcommand of
+the binary, instead of curl. There is no curl in the image.
+
+### Go and the standard library
+
+`net/http` with 1.22+ routing patterns handles the three endpoints, `log/slog` handles
+structured logging and `prometheus/client_golang` is the only dependency that is not in the
+standard library. A framework would add a dependency tree to audit for a service with three
+routes.
+
+### SSM over SSH
+
+The instance has no inbound port 22, no key pair and no bastion. Deploys arrive as an SSM
+Run Command from GitHub Actions, which means the audit trail is in CloudTrail and the
+permission is an IAM policy rather than a private key somebody has to hold. The `ci-deploy`
+role can only call `ssm:SendCommand` with the `AWS-RunShellScript` document, and only
+against instances tagged `App=hello-devops`.
+
+### Image tags
+
+Two tags per build, and never `latest`:
+
+- `sha-<7 chars>` is written once and is what a deploy actually references.
+- The `VERSION` file value (`1.0.0`) moves to the newest build of that version, so someone
+  browsing ECR can find the current 1.0.0 without reading commit hashes.
+
+The ECR repository allows mutable tags because of that second one. The trade-off is real:
+a mutable tag means `1.0.0` is not reproducible. That is why deploys use the immutable
+`sha-` tag and the semver tag is for humans.
+
+### Secrets
+
+There are none, and that is the point. GitHub Actions assumes an AWS role through OIDC, so
+there is no access key in the repository. The instance pulls from ECR with its instance
+profile. Grafana's admin password comes from `.env`, which is gitignored, and Grafana
+refuses to start if it is empty. The Kubernetes Secret carries a sample value only, to show
+the wiring, and `secrets.env` is gitignored with an example committed next to it.
+
+### A compose profile instead of a second file
+
+The monitoring stack lives in the main `docker-compose.yml` under `profiles: [monitoring]`
+rather than in a `docker-compose.monitoring.yml`. One file means the app and the things
+watching it share one network definition and one set of names, and the difference between
+"just the app" and "the app plus monitoring" is one flag.
