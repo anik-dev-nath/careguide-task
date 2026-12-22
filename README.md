@@ -157,7 +157,8 @@ make k8s-up       # create the k3d cluster
 cp k8s/overlays/local/secrets.env.example k8s/overlays/local/secrets.env
 make k8s-deploy   # build, import into the cluster, apply the overlay
 make k8s-status
-curl -H "Host: app.localhost" http://localhost:8088/
+curl -H "Host: app.localhost" 
+
 make k8s-down
 ```
 
@@ -678,6 +679,31 @@ halves it to $0.335/GB, and debug logging in production would dominate the bill 
 the instances did.
 
 ## Evidence
+
+### What I checked, and what I did not
+
+Every row here ran on the commit this README ships with. The last two rows are the honest
+part: they never ran, so nothing in this repository should be read as proving them.
+
+| Check | How | Result |
+|---|---|---|
+| Go tests | `go test -race -covermode=atomic ./...` in CI | pass, 81.7% of statements |
+| Go formatting and lint | `gofmt -l`, golangci-lint | clean |
+| Dockerfile, shell, workflows | hadolint, shellcheck, actionlint | clean |
+| Image build and scan | buildx build, then Trivy `--severity CRITICAL --ignore-unfixed` | pass, and the gate itself is proven in `trivy-gate.txt` |
+| Terraform, all four roots | `fmt -check`, `validate`, tflint | clean |
+| Kubernetes manifests | rendered overlay through kubeconform `-strict` | clean |
+| Alert rules and compose | `promtool check config`, `check rules`, `test rules`, `compose config -q` | pass |
+| Rolling update and rollback | `scripts/k8s-rollout-demo.sh` on the k3d cluster | 294 requests, 0 non-200s |
+| Autoscaling | load against the ingress | HPA scaled 2 to 5 |
+| Alerts | stopped the app, then `ERROR_RATE=0.2` | AppDown and AppHighErrorRate fired, then cleared |
+| `terraform plan` and `apply` | not run | no AWS credentials on this machine |
+| Release pipeline, SSM deploy, rollback on EC2 | not run | same reason |
+
+The eight pull request jobs above all pass on this branch. They are the same jobs that have
+gated every merge in this repository, so the history is green rather than the tip only.
+
+### Measured artifacts
 
 Everything claimed above that was measured rather than designed:
 
